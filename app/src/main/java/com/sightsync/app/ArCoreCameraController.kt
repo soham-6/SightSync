@@ -24,27 +24,43 @@ import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 
 /**
  * Drives an ARCore Session to get per-frame camera images (fed into the existing YOLO
- * detector) plus the Depth API's per-pixel millimeter distance map -- the Phase 3 ask.
+ * detector) plus the Depth API's per-pixel millimeter distance map, and now (Phases 4-7) fuses
+ * each detection with its own distance, tracks objects across frames, decides which ones are
+ * worth announcing, and speaks the result -- all off the GL thread.
  *
  * ARCore's SharedCamera API (the only way to let CameraX keep owning the camera alongside
  * ARCore) explicitly does not support the depth sensor, so when depth is available this
  * controller takes over camera ownership entirely via its own Session rather than coexisting
- * with Phase 2's CameraX pipeline (see MainActivity for the fallback decision). A
- * GLSurfaceView is required -- ARCore needs a valid GL context and an external texture bound
- * via Session.setCameraTextureName() for Session.update() to work at all. onDrawFrame() also
- * blits that texture to the screen (a minimal version of ARCore samples' BackgroundRenderer) so
- * there's a live visual preview -- useful on its own, and the only way to visually confirm the
- * camera orientation/content match what's being fed to the detector.
+ * with the CameraX pipeline (see MainActivity for the fallback decision). A GLSurfaceView is
+ * required -- ARCore needs a valid GL context and an external texture bound via
+ * Session.setCameraTextureName() for Session.update() to work at all. onDrawFrame() also blits
+ * that texture to the screen (a minimal version of ARCore samples' BackgroundRenderer) so
+ * there's a live visual preview.
+ *
+ * Threading (Phase 7): onDrawFrame() runs on GLSurfaceView's own dedicated GL thread, which
+ * redraws the background every frame regardless of how long detection takes. The actual
+ * detection + depth fusion + tracking + spatial logic + speech -- a few hundred milliseconds of
+ * work -- is handed off to a single dedicated background thread ([inferenceExecutor]) instead
+ * of running inline on the GL thread, so the live preview never stalls waiting on it. A `busy`
+ * flag (not a queue) means a new cycle is simply skipped if the previous one hasn't finished
+ * yet -- the same "keep only the latest, drop the rest" principle Phase 1 established for
+ * CameraX, applied here to the ARCore path's own camera+depth images.
  */
 class ArCoreCameraController(
     private val context: Context,
     private val session: Session,
     private val detector: ObjectDetectorHelper,
+    private val tracker: ObjectTracker,
+    private val spatialLogic: SpatialLogicEngine,
+    private val speech: SpeechManager,
+    private val thermalManager: ThermalManager,
     private val onResult: (
         detections: List<ObjectDetectorHelper.Detection>,
         frameWidth: Int,
@@ -57,6 +73,19 @@ class ArCoreCameraController(
     private var textureId = 0
     private var lastTimestampNs = 0L
     private val imageRotationDegrees: Int = computeImageRotationDegrees(context)
+
+    private val inferenceExecutor = Executors.newSingleThreadExecutor()
+    private val busy = AtomicBoolean(false)
+    private var lastInferenceAtMs = 0L
+
+    /** The most recent frame successfully converted to a bitmap, kept for the on-demand OCR
+     *  trigger (Phase 9) so it can read whatever the camera is currently looking at without
+     *  needing its own separate capture path. Read from the UI thread, written from the
+     *  inference thread -- `@Volatile` is enough here since it's a single reference swap, not a
+     *  multi-step update. */
+    @Volatile
+    var lastBitmap: Bitmap? = null
+        private set
 
     private var shaderProgram = 0
     private var positionAttrib = 0
@@ -177,51 +206,87 @@ class ArCoreCameraController(
             return
         }
 
+        // Always redraw the live preview, regardless of whether a new inference cycle is due --
+        // this is the whole point of running inference on its own thread: the picture on screen
+        // never waits on it.
         drawCameraBackground(frame)
 
-        // GLSurfaceView calls onDrawFrame() at display refresh rate; skip re-processing the
-        // same camera frame if ARCore hasn't delivered a new one since last time.
         val timestampNs = frame.timestamp
         if (timestampNs == lastTimestampNs) return
         lastTimestampNs = timestampNs
 
-        val depthSummary = readDepthSummary(frame)
+        val nowMs = System.currentTimeMillis()
+        if (busy.get() || nowMs - lastInferenceAtMs < thermalManager.recommendedIntervalMs()) return
+
+        // Camera/depth images must be acquired here, on the GL thread, right after
+        // session.update() -- they're tied to this specific Frame. They're closed on the
+        // background thread once processing finishes, not here.
+        val cameraImage = try {
+            frame.acquireCameraImage()
+        } catch (e: NotYetAvailableException) {
+            return // Normal on the first few frames while ARCore is still warming up.
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to acquire camera image", e)
+            return
+        }
+        val depthImage = try {
+            frame.acquireDepthImage16Bits()
+        } catch (e: Exception) {
+            null // Depth not yet available this frame; detection can still proceed without it.
+        }
+
+        busy.set(true)
+        lastInferenceAtMs = nowMs
+        inferenceExecutor.execute {
+            try {
+                processFrame(cameraImage, depthImage)
+            } finally {
+                cameraImage.close()
+                depthImage?.close()
+                busy.set(false)
+            }
+        }
+    }
+
+    /** Runs entirely on [inferenceExecutor], off both the UI thread and the GL thread: convert
+     *  to bitmap, detect, fuse each detection with its own distance from the depth image, track
+     *  objects across cycles, decide which to announce, and speak them. */
+    private fun processFrame(cameraImage: Image, depthImage: Image?) {
+        val depthSummary = depthImage?.let { summarizeDepthImage(it) } ?: "depth n/a"
 
         val t0 = System.nanoTime()
         var resultDetections: List<ObjectDetectorHelper.Detection> = emptyList()
         var frameWidth = 0
         var frameHeight = 0
         try {
-            val cameraImage = frame.acquireCameraImage()
-            try {
-                frameWidth = cameraImage.width
-                frameHeight = cameraImage.height
-                val bitmap = imageToBitmap(cameraImage, imageRotationDegrees)
-                resultDetections = detector.detect(bitmap, 0)
-            } finally {
-                cameraImage.close()
-            }
-        } catch (e: NotYetAvailableException) {
-            // Normal on the first few frames while ARCore is still warming up.
+            val bitmap = imageToBitmap(cameraImage, imageRotationDegrees)
+            // Rotation is already baked into `bitmap` above, so its own width/height -- not
+            // cameraImage's pre-rotation ones -- are the coordinate space detection boxes
+            // actually come back in.
+            frameWidth = bitmap.width
+            frameHeight = bitmap.height
+            lastBitmap = bitmap
+            resultDetections = detector.detect(bitmap, 0)
         } catch (e: Exception) {
             Log.e(TAG, "Detection failed for this ARCore frame", e)
         }
         val inferenceMs = (System.nanoTime() - t0) / 1_000_000
 
-        onResult(resultDetections, frameWidth, frameHeight, inferenceMs, depthSummary)
-    }
-
-    private fun readDepthSummary(frame: Frame): String {
-        return try {
-            frame.acquireDepthImage16Bits().use { depthImage ->
-                summarizeDepthImage(depthImage)
+        val fused = resultDetections.map { detection ->
+            val distance = depthImage?.let {
+                DistanceFusion.medianDistanceMeters(it, detection.box, frameWidth, frameHeight)
             }
-        } catch (e: NotYetAvailableException) {
-            "depth n/a (warming up)"
-        } catch (e: Exception) {
-            Log.w(TAG, "Depth image unavailable this frame", e)
-            "depth n/a"
+            val zone = DistanceFusion.computeZone(detection.box, frameWidth)
+            FusedDetection(detection.classId, detection.label, detection.confidence, detection.box, distance, zone)
         }
+        val tracks = tracker.update(fused)
+        val alerts = spatialLogic.decide(tracks, System.currentTimeMillis())
+        alerts.forEach {
+            Log.i(TAG, "ALERT: ${it.label} ${it.zone} ${it.distanceMeters}m urgent=${it.urgent}")
+            speech.speak(it)
+        }
+
+        onResult(resultDetections, frameWidth, frameHeight, inferenceMs, depthSummary)
     }
 
     private fun summarizeDepthImage(depthImage: Image): String {
@@ -237,21 +302,16 @@ class ArCoreCameraController(
         var min = Int.MAX_VALUE
         var max = 0
 
-        // Read the center pixel directly -- the strided scan below steps by 4 and, depending on
-        // width/height, can skip the exact center row/column entirely (e.g. height=90 means
-        // centerY=45 is never a multiple of 4), silently leaving it stuck at a default value.
         val centerIndex = (height / 2) * rowStride + (width / 2) * pixelStride
         val centerMm = buffer.getShort(centerIndex).toInt() and 0xFFFF
 
-        // Sampling every 4th pixel is plenty for a summary stat and much cheaper than
-        // reading every pixel every frame.
         var y = 0
         while (y < height) {
             var x = 0
             while (x < width) {
                 val index = y * rowStride + x * pixelStride
                 val mm = buffer.getShort(index).toInt() and 0xFFFF
-                if (mm > 0) { // 0 = "no valid depth estimate at this pixel"
+                if (mm > 0) {
                     sum += mm
                     count++
                     if (mm < min) min = mm
@@ -327,6 +387,13 @@ class ArCoreCameraController(
             }
         }
         return nv21
+    }
+
+    /** Called from MainActivity.onDestroy(); the GL thread's own resources are reclaimed by
+     *  the system when the GLSurfaceView goes away, but this executor is ours and outlives it
+     *  otherwise. */
+    fun shutdown() {
+        inferenceExecutor.shutdown()
     }
 
     companion object {

@@ -34,4 +34,59 @@
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintEnd_toEndOf="parent" />
 
+    <!-- Minimal controls for the Phase 9 stretch goals. The eventual design is voice-first
+         (see the project synopsis); these on-screen controls are a functional stand-in until a
+         voice-command layer exists, not the final UI. -->
+    <LinearLayout
+        android:id="@+id/controlPanel"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:background="#CC000000"
+        android:padding="12dp"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintBottom_toBottomOf="parent">
+
+        <Button
+            android:id="@+id/readTextButton"
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:text="@string/read_text_button"
+            android:contentDescription="@string/read_text_button" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:layout_marginTop="8dp">
+
+            <EditText
+                android:id="@+id/sosContactEditText"
+                android:layout_width="0dp"
+                android:layout_height="48dp"
+                android:layout_weight="1"
+                android:inputType="phone"
+                android:hint="@string/sos_contact_hint"
+                android:autofillHints="phone"
+                android:contentDescription="@string/sos_contact_hint" />
+
+            <Button
+                android:id="@+id/saveSosContactButton"
+                android:layout_width="wrap_content"
+                android:layout_height="48dp"
+                android:text="@string/save_button" />
+        </LinearLayout>
+
+        <Button
+            android:id="@+id/cancelSosButton"
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:layout_marginTop="8dp"
+            android:visibility="gone"
+            android:backgroundTint="#D9534F"
+            android:text="@string/cancel_sos_button"
+            android:contentDescription="@string/cancel_sos_button" />
+    </LinearLayout>
+
 </androidx.constraintlayout.widget.ConstraintLayout>

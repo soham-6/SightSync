@@ -58,4 +58,7 @@ dependencies {
     implementation("org.tensorflow:tensorflow-lite-gpu-api:2.16.1")
 
     implementation("com.google.ar:core:1.56.0")
+
+    // Phase 9 stretch goal: on-device (no cloud, no network) text recognition for signage reading.
+    implementation("com.google.mlkit:text-recognition:16.0.1")
 }

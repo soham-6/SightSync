@@ -1,3 +1,7 @@
 <resources>
     <string name="app_name">SightSync</string>
+    <string name="read_text_button">Read text aloud</string>
+    <string name="sos_contact_hint">Emergency contact number</string>
+    <string name="save_button">Save</string>
+    <string name="cancel_sos_button">Cancel SOS</string>
 </resources>
