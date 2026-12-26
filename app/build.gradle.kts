@@ -1,5 +1,19 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
+}
+
+// Release signing: kept entirely out of git (see .gitignore) -- the actual keystore file and
+// its passwords live in keystore.properties (repo root) and keystore/sightsync-release.jks,
+// neither of which is ever committed. Debug builds and CI/compile-only runs that lack this file
+// simply don't get a release signingConfig; `assembleRelease` would then fail loudly rather than
+// silently falling back to a debug-signed "release" build.
+val keystorePropertiesFile = rootProject.file("keystore.properties")
+val keystoreProperties = Properties().apply {
+    if (keystorePropertiesFile.exists()) {
+        keystorePropertiesFile.inputStream().use { load(it) }
+    }
 }
 
 android {
@@ -10,13 +24,27 @@ android {
         applicationId = "com.sightsync.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 3
-        versionName = "0.3.0-phase3"
+        versionCode = 5
+        versionName = "1.1.0"
+    }
+
+    signingConfigs {
+        if (keystorePropertiesFile.exists()) {
+            create("release") {
+                storeFile = rootProject.file(keystoreProperties.getProperty("storeFile"))
+                storePassword = keystoreProperties.getProperty("storePassword")
+                keyAlias = keystoreProperties.getProperty("keyAlias")
+                keyPassword = keystoreProperties.getProperty("keyPassword")
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+            if (keystorePropertiesFile.exists()) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 

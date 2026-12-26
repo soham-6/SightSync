@@ -22,6 +22,12 @@ class SpeechManager(context: Context) {
     private var ready = false
     private var utteranceCounter = 0L
 
+    // Anything spoken in the brief window before the engine finishes initializing would
+    // otherwise just be silently dropped -- including, worst case, the very first "camera
+    // active" announcement a user relies on to know the app has actually started. Queued here
+    // and flushed in the init listener instead.
+    private val pendingBeforeReady = mutableListOf<Pair<String, Boolean>>()
+
     // TextToSpeech's init listener fires asynchronously (after its internal service connection
     // completes), always later than this constructor call returns, so `tts` is already assigned
     // by the time the lambda below runs.
@@ -29,6 +35,8 @@ class SpeechManager(context: Context) {
         ready = status == TextToSpeech.SUCCESS
         if (ready) {
             tts.language = Locale.US
+            pendingBeforeReady.forEach { (text, urgent) -> speakNow(text, urgent) }
+            pendingBeforeReady.clear()
         } else {
             Log.e(TAG, "TextToSpeech initialization failed (status=$status)")
         }
@@ -40,9 +48,17 @@ class SpeechManager(context: Context) {
 
     fun speakText(text: String, urgent: Boolean) {
         if (!ready) {
-            Log.w(TAG, "Dropping speech (engine not ready yet): $text")
+            pendingBeforeReady.add(text to urgent)
             return
         }
+        speakNow(text, urgent)
+    }
+
+    fun setSpeechRate(rate: Float) {
+        tts.setSpeechRate(rate)
+    }
+
+    private fun speakNow(text: String, urgent: Boolean) {
         @Suppress("DEPRECATION")
         audioManager.requestAudioFocus(
             null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT

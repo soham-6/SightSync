@@ -2,6 +2,24 @@
     <string name="app_name">SightSync</string>
     <string name="read_text_button">Read text aloud</string>
     <string name="sos_contact_hint">Emergency contact number</string>
+    <string name="sos_contact_description">Emergency contact number. Gets a text message if you tap Send SOS, or if a fall is detected.</string>
     <string name="save_button">Save</string>
+    <string name="send_sos_button">Send SOS</string>
     <string name="cancel_sos_button">Cancel SOS</string>
+
+    <string name="mute_button_mute">Mute alerts</string>
+    <string name="mute_button_unmute">Unmute alerts</string>
+    <string name="describe_button">Describe surroundings</string>
+    <string name="settings_button">Settings</string>
+
+    <string name="status_starting">Starting camera…</string>
+    <string name="status_depth_active">Camera active. Distance sensing enabled.</string>
+    <string name="status_camera_only">Camera active. Distance sensing not available on this device.</string>
+    <string name="status_muted_suffix"> Alerts muted.</string>
+
+    <string name="settings_title">Settings</string>
+    <string name="settings_trigger_distance_label">Alert distance</string>
+    <string name="settings_haptic_label">Vibrate on urgent alerts</string>
+    <string name="settings_speech_rate_label">Speech speed</string>
+    <string name="settings_close_button">Done</string>
 </resources>

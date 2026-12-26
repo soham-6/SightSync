@@ -37,18 +37,39 @@ class SosManager(
         prefs.edit().putString(KEY_CONTACT_NUMBER, number).apply()
     }
 
+    /** Started automatically by [FallDetector] when the accelerometer pattern looks like a
+     *  real fall. */
     fun triggerFallSos() {
+        startCountdown(
+            announcement = "Fall detected. Sending an S O S message in $COUNTDOWN_SECONDS seconds. " +
+                "Tap cancel to stop it.",
+            messageBody = "SightSync SOS: a possible fall was detected. Please check on me."
+        )
+    }
+
+    /**
+     * Started directly by the user tapping the "Send SOS" button -- a manual panic button,
+     * independent of fall detection entirely. This is what actually makes the saved emergency
+     * contact number useful day to day: fall detection is inherently hard to get perfectly
+     * right (it can miss a real fall or mistake a hard sit-down for one), but a button the user
+     * presses on purpose works every time, and is also the only practical way to confirm the
+     * whole saved-number-to-sent-SMS path genuinely works without actually falling over.
+     */
+    fun triggerManualSos() {
+        startCountdown(
+            announcement = "Sending an S O S message in $COUNTDOWN_SECONDS seconds. Tap cancel to stop it.",
+            messageBody = "SightSync SOS: I may need help. Please check on me."
+        )
+    }
+
+    private fun startCountdown(announcement: String, messageBody: String) {
         if (countdownActive) return
         cancelled = false
         countdownActive = true
-        speech.speakText(
-            "Fall detected. Sending an S O S message in $COUNTDOWN_SECONDS seconds. " +
-                "Tap cancel to stop it.",
-            urgent = true
-        )
+        speech.speakText(announcement, urgent = true)
         handler.postDelayed({
             countdownActive = false
-            if (!cancelled) sendSos()
+            if (!cancelled) sendSos(messageBody)
         }, COUNTDOWN_SECONDS * 1_000L)
     }
 
@@ -59,7 +80,7 @@ class SosManager(
         speech.speakText("S O S cancelled.", urgent = true)
     }
 
-    private fun sendSos() {
+    private fun sendSos(messageBody: String) {
         val number = getContactNumber()
         if (number.isNullOrBlank()) {
             speech.speakText("No emergency contact is saved, so no S O S could be sent.", urgent = true)
@@ -78,11 +99,7 @@ class SosManager(
                 @Suppress("DEPRECATION")
                 SmsManager.getDefault()
             }
-            smsManager?.sendTextMessage(
-                number, null,
-                "SightSync SOS: a possible fall was detected. Please check on me.",
-                null, null
-            )
+            smsManager?.sendTextMessage(number, null, messageBody, null, null)
             speech.speakText("S O S message sent.", urgent = true)
         } catch (e: Exception) {
             Log.e(TAG, "Failed to send SOS SMS", e)

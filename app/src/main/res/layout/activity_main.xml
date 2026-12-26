@@ -4,10 +4,17 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent">
 
+    <!-- importantForAccessibility="no" on all three camera-view surfaces below: they are
+         purely visual (a sighted helper or developer glancing at the screen), and have nothing
+         a screen reader can meaningfully describe on their own; without this, TalkBack would
+         force a blind user to swipe past three empty, identically-unlabelled stops before ever
+         reaching a real control. The app's own spoken alerts (SpeechManager), not these views,
+         are the real interface for this app's actual users. -->
     <androidx.camera.view.PreviewView
         android:id="@+id/previewView"
         android:layout_width="0dp"
         android:layout_height="0dp"
+        android:importantForAccessibility="no"
         app:layout_constraintTop_toTopOf="parent"
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintStart_toStartOf="parent"
@@ -20,6 +27,7 @@
         android:visibility="gone"
         android:layout_width="0dp"
         android:layout_height="0dp"
+        android:importantForAccessibility="no"
         app:layout_constraintTop_toTopOf="parent"
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintStart_toStartOf="parent"
@@ -29,31 +37,66 @@
         android:id="@+id/detectionOverlay"
         android:layout_width="0dp"
         android:layout_height="0dp"
+        android:importantForAccessibility="no"
         app:layout_constraintTop_toTopOf="parent"
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintEnd_toEndOf="parent" />
 
-    <!-- Minimal controls for the Phase 9 stretch goals. The eventual design is voice-first
-         (see the project synopsis); these on-screen controls are a functional stand-in until a
-         voice-command layer exists, not the final UI. -->
+    <!-- Announces pipeline state changes (starting up / depth-sensing active / camera-only
+         fallback) visually for sighted helpers, and to TalkBack users automatically via its
+         "polite" live region; the app's own spoken announcements (SpeechManager) cover users
+         who aren't running TalkBack at all. -->
+    <TextView
+        android:id="@+id/statusText"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:background="#CC000000"
+        android:textColor="#FFFFFF"
+        android:textSize="16sp"
+        android:textStyle="bold"
+        android:padding="12dp"
+        android:accessibilityLiveRegion="polite"
+        android:text="@string/status_starting"
+        app:layout_constraintTop_toTopOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintEnd_toEndOf="parent" />
+
+    <!-- Controls for the Phase 9+ feature set. The eventual target design is voice-first (see
+         the project synopsis); these on-screen controls are a functional, fully TalkBack-labelled
+         stand-in until a voice-command layer exists, not the final UI. Buttons are a full 56dp
+         tall (above the 48dp minimum touch-target size) and high-contrast (solid black
+         background, bold white text) for both screen-reader and low-vision use. -->
     <LinearLayout
         android:id="@+id/controlPanel"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
         android:orientation="vertical"
-        android:background="#CC000000"
+        android:background="#FF000000"
         android:padding="12dp"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintBottom_toBottomOf="parent">
 
         <Button
+            android:id="@+id/muteButton"
+            style="@style/SightSyncControlButton"
+            android:text="@string/mute_button_mute" />
+
+        <Button
+            android:id="@+id/describeButton"
+            style="@style/SightSyncControlButton"
+            android:text="@string/describe_button" />
+
+        <Button
             android:id="@+id/readTextButton"
-            android:layout_width="match_parent"
-            android:layout_height="48dp"
-            android:text="@string/read_text_button"
-            android:contentDescription="@string/read_text_button" />
+            style="@style/SightSyncControlButton"
+            android:text="@string/read_text_button" />
+
+        <Button
+            android:id="@+id/settingsButton"
+            style="@style/SightSyncControlButton"
+            android:text="@string/settings_button" />
 
         <LinearLayout
             android:layout_width="match_parent"
@@ -64,29 +107,40 @@
             <EditText
                 android:id="@+id/sosContactEditText"
                 android:layout_width="0dp"
-                android:layout_height="48dp"
+                android:layout_height="56dp"
                 android:layout_weight="1"
+                android:textColor="#FFFFFF"
+                android:textColorHint="#AAAAAA"
                 android:inputType="phone"
                 android:hint="@string/sos_contact_hint"
                 android:autofillHints="phone"
-                android:contentDescription="@string/sos_contact_hint" />
+                android:contentDescription="@string/sos_contact_description" />
 
             <Button
                 android:id="@+id/saveSosContactButton"
                 android:layout_width="wrap_content"
-                android:layout_height="48dp"
+                android:layout_height="56dp"
+                android:minWidth="88dp"
                 android:text="@string/save_button" />
         </LinearLayout>
 
+        <!-- Manual panic button: fires the same countdown-then-SMS flow FallDetector triggers
+             automatically, but on direct request. This is what actually makes the saved
+             emergency contact number useful on demand, not only in the (hopefully rare) event
+             the accelerometer thinks it has detected a fall. -->
+        <Button
+            android:id="@+id/sendSosButton"
+            style="@style/SightSyncControlButton"
+            android:backgroundTint="#D9534F"
+            android:text="@string/send_sos_button" />
+
         <Button
             android:id="@+id/cancelSosButton"
-            android:layout_width="match_parent"
-            android:layout_height="48dp"
+            style="@style/SightSyncControlButton"
             android:layout_marginTop="8dp"
             android:visibility="gone"
             android:backgroundTint="#D9534F"
-            android:text="@string/cancel_sos_button"
-            android:contentDescription="@string/cancel_sos_button" />
+            android:text="@string/cancel_sos_button" />
     </LinearLayout>
 
 </androidx.constraintlayout.widget.ConstraintLayout>

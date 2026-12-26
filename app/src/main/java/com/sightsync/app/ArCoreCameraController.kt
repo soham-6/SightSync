@@ -61,6 +61,10 @@ class ArCoreCameraController(
     private val spatialLogic: SpatialLogicEngine,
     private val speech: SpeechManager,
     private val thermalManager: ThermalManager,
+    private val settings: AppSettings,
+    private val haptics: HapticFeedback,
+    private val ocrHelper: OcrHelper,
+    private val signageReader: SignageReader,
     private val onResult: (
         detections: List<ObjectDetectorHelper.Detection>,
         frameWidth: Int,
@@ -77,6 +81,14 @@ class ArCoreCameraController(
     private val inferenceExecutor = Executors.newSingleThreadExecutor()
     private val busy = AtomicBoolean(false)
     private var lastInferenceAtMs = 0L
+
+    // Automatic signage reading runs on its own, much slower cadence than object detection --
+    // OCR is comparatively expensive, and signs don't need checking anywhere near as often as
+    // objects do. ML Kit's own recognizer call is non-blocking (it schedules work on its own
+    // internal thread and returns immediately), so `ocrBusy` just prevents firing a second
+    // recognition request before the previous one's callback has returned.
+    private val ocrBusy = AtomicBoolean(false)
+    private var lastOcrAttemptAtMs = 0L
 
     /** The most recent frame successfully converted to a bitmap, kept for the on-demand OCR
      *  trigger (Phase 9) so it can read whatever the camera is currently looking at without
@@ -128,6 +140,8 @@ class ArCoreCameraController(
     }
 
     private fun drawCameraBackground(frame: Frame) {
+        if (shaderProgram == 0) return // Compile/link failed in onSurfaceCreated(); already logged.
+
         frame.transformCoordinates2d(
             Coordinates2d.OPENGL_NORMALIZED_DEVICE_COORDINATES,
             quadPositions,
@@ -157,6 +171,10 @@ class ArCoreCameraController(
         GLES20.glDisableVertexAttribArray(texCoordAttrib)
     }
 
+    /** 0 if either shader failed to compile or the program failed to link -- callers must check
+     *  for this rather than assume a program id of 0 is usable, which would otherwise render
+     *  nothing (a silent black screen, the exact bug Phase 3 originally shipped with) with no
+     *  indication in the log of why. */
     private fun buildShaderProgram(): Int {
         val vertexShader = compileShader(
             GLES20.GL_VERTEX_SHADER,
@@ -182,10 +200,20 @@ class ArCoreCameraController(
             }
             """.trimIndent()
         )
+        if (vertexShader == 0 || fragmentShader == 0) return 0
+
         val program = GLES20.glCreateProgram()
         GLES20.glAttachShader(program, vertexShader)
         GLES20.glAttachShader(program, fragmentShader)
         GLES20.glLinkProgram(program)
+
+        val linkStatus = IntArray(1)
+        GLES20.glGetProgramiv(program, GLES20.GL_LINK_STATUS, linkStatus, 0)
+        if (linkStatus[0] == 0) {
+            Log.e(TAG, "Shader program link failed: ${GLES20.glGetProgramInfoLog(program)}")
+            GLES20.glDeleteProgram(program)
+            return 0
+        }
         return program
     }
 
@@ -193,6 +221,14 @@ class ArCoreCameraController(
         val shader = GLES20.glCreateShader(type)
         GLES20.glShaderSource(shader, source)
         GLES20.glCompileShader(shader)
+
+        val compileStatus = IntArray(1)
+        GLES20.glGetShaderiv(shader, GLES20.GL_COMPILE_STATUS, compileStatus, 0)
+        if (compileStatus[0] == 0) {
+            Log.e(TAG, "Shader compile failed: ${GLES20.glGetShaderInfoLog(shader)}")
+            GLES20.glDeleteShader(shader)
+            return 0
+        }
         return shader
     }
 
@@ -250,43 +286,75 @@ class ArCoreCameraController(
 
     /** Runs entirely on [inferenceExecutor], off both the UI thread and the GL thread: convert
      *  to bitmap, detect, fuse each detection with its own distance from the depth image, track
-     *  objects across cycles, decide which to announce, and speak them. */
+     *  objects across cycles, decide which to announce, and speak them.
+     *
+     *  The whole body is one try/catch: an uncaught exception on a background thread's own
+     *  Runnable doesn't just skip this frame, it kills the entire app (Thread's default uncaught
+     *  exception handler terminates the process) -- tracking, spatial logic and speech weren't
+     *  covered by the narrower try/catch this method originally had around detection alone, so a
+     *  single bad cycle anywhere in that chain could have taken the whole app down with it. */
     private fun processFrame(cameraImage: Image, depthImage: Image?) {
-        val depthSummary = depthImage?.let { summarizeDepthImage(it) } ?: "depth n/a"
-
-        val t0 = System.nanoTime()
-        var resultDetections: List<ObjectDetectorHelper.Detection> = emptyList()
-        var frameWidth = 0
-        var frameHeight = 0
         try {
-            val bitmap = imageToBitmap(cameraImage, imageRotationDegrees)
-            // Rotation is already baked into `bitmap` above, so its own width/height -- not
-            // cameraImage's pre-rotation ones -- are the coordinate space detection boxes
-            // actually come back in.
-            frameWidth = bitmap.width
-            frameHeight = bitmap.height
-            lastBitmap = bitmap
-            resultDetections = detector.detect(bitmap, 0)
-        } catch (e: Exception) {
-            Log.e(TAG, "Detection failed for this ARCore frame", e)
-        }
-        val inferenceMs = (System.nanoTime() - t0) / 1_000_000
+            val depthSummary = depthImage?.let { summarizeDepthImage(it) } ?: "depth n/a"
 
-        val fused = resultDetections.map { detection ->
-            val distance = depthImage?.let {
-                DistanceFusion.medianDistanceMeters(it, detection.box, frameWidth, frameHeight)
+            val t0 = System.nanoTime()
+            var resultDetections: List<ObjectDetectorHelper.Detection> = emptyList()
+            var frameWidth = 0
+            var frameHeight = 0
+            try {
+                val bitmap = imageToBitmap(cameraImage, imageRotationDegrees)
+                // Rotation is already baked into `bitmap` above, so its own width/height -- not
+                // cameraImage's pre-rotation ones -- are the coordinate space detection boxes
+                // actually come back in.
+                frameWidth = bitmap.width
+                frameHeight = bitmap.height
+                lastBitmap = bitmap
+                resultDetections = detector.detect(bitmap, 0)
+                maybeRunAutomaticOcr(bitmap)
+            } catch (e: Exception) {
+                Log.e(TAG, "Detection failed for this ARCore frame", e)
             }
-            val zone = DistanceFusion.computeZone(detection.box, frameWidth)
-            FusedDetection(detection.classId, detection.label, detection.confidence, detection.box, distance, zone)
-        }
-        val tracks = tracker.update(fused)
-        val alerts = spatialLogic.decide(tracks, System.currentTimeMillis())
-        alerts.forEach {
-            Log.i(TAG, "ALERT: ${it.label} ${it.zone} ${it.distanceMeters}m urgent=${it.urgent}")
-            speech.speak(it)
-        }
+            val inferenceMs = (System.nanoTime() - t0) / 1_000_000
 
-        onResult(resultDetections, frameWidth, frameHeight, inferenceMs, depthSummary)
+            val fused = resultDetections.map { detection ->
+                val distance = depthImage?.let {
+                    DistanceFusion.medianDistanceMeters(it, detection.box, frameWidth, frameHeight)
+                }
+                val zone = DistanceFusion.computeZone(detection.box, frameWidth)
+                FusedDetection(detection.classId, detection.label, detection.confidence, detection.box, distance, zone)
+            }
+            val tracks = tracker.update(fused)
+            if (!settings.mutedAlerts) {
+                val alerts = spatialLogic.decide(tracks, System.currentTimeMillis())
+                alerts.forEach {
+                    Log.i(TAG, "ALERT: ${it.label} ${it.zone} ${it.distanceMeters}m urgent=${it.urgent}")
+                    speech.speak(it)
+                    if (it.urgent) haptics.urgentPulse()
+                }
+            }
+
+            onResult(resultDetections, frameWidth, frameHeight, inferenceMs, depthSummary)
+        } catch (e: Exception) {
+            Log.e(TAG, "Unexpected error processing an ARCore frame; skipping this cycle", e)
+        }
+    }
+
+    /** Automatic signage reading: fires ML Kit recognition on the current frame at most once
+     *  every [OCR_INTERVAL_MS], independent of (and much less often than) the object-detection
+     *  rate above. The recognize() call itself returns immediately -- the real OCR work happens
+     *  on ML Kit's own thread -- so this adds negligible cost to the inference cycle it's called
+     *  from; [ocrBusy] just stops a second request going out before the previous one's callback
+     *  (which runs on the main thread) has cleared it. */
+    private fun maybeRunAutomaticOcr(bitmap: Bitmap) {
+        val nowMs = System.currentTimeMillis()
+        if (ocrBusy.get() || nowMs - lastOcrAttemptAtMs < OCR_INTERVAL_MS) return
+        lastOcrAttemptAtMs = nowMs
+        ocrBusy.set(true)
+        ocrHelper.recognize(
+            bitmap,
+            onResult = { text -> ocrBusy.set(false); signageReader.checkText(text) },
+            onError = { ocrBusy.set(false) }
+        )
     }
 
     private fun summarizeDepthImage(depthImage: Image): String {
@@ -398,6 +466,7 @@ class ArCoreCameraController(
 
     companion object {
         private const val TAG = "ArCoreCameraController"
+        private const val OCR_INTERVAL_MS = 2_500L
 
         private fun computeImageRotationDegrees(context: Context): Int {
             return try {

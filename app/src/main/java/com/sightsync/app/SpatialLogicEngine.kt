@@ -30,7 +30,7 @@ data class Alert(
  * cluttered scene produces at most a couple of spoken alerts per cycle, not a wall of noise.
  */
 class SpatialLogicEngine(
-    private val defaultTriggerDistanceM: Float = 1.5f,
+    @Volatile var defaultTriggerDistanceM: Float = AppSettings.DEFAULT_TRIGGER_DISTANCE_M,
     private val perClassTriggerDistanceM: Map<String, Float> = emptyMap(),
     private val confirmationMinSeen: Int = 3,
     private val cooldownMs: Long = 4_000L,
@@ -73,5 +73,25 @@ class SpatialLogicEngine(
                 urgent = (track.distanceMeters ?: Float.MAX_VALUE) <= urgentDistanceM
             )
         }
+    }
+
+    /**
+     * The "describe surroundings" on-demand feature: every currently-confirmed object, nearest
+     * first, regardless of trigger distance or cooldown -- unlike [decide], this is a direct,
+     * one-time request from the user asking "what's around me right now", not an automatic
+     * proximity warning, so none of the automatic-alert filtering applies.
+     */
+    fun describeAll(tracks: List<TrackedObject>): List<Alert> {
+        return tracks
+            .filter { it.history.count { seen -> seen } >= confirmationMinSeen }
+            .sortedBy { it.distanceMeters ?: Float.MAX_VALUE }
+            .map { track ->
+                Alert(
+                    label = track.label,
+                    zone = track.zone,
+                    distanceMeters = track.distanceMeters,
+                    urgent = false
+                )
+            }
     }
 }

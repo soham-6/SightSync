@@ -1,0 +1,15 @@
+<resources>
+    <!-- Shared look for every button in the control panel: a full 56dp tall (comfortably above
+         the 48dp minimum touch-target size Android's own accessibility guidance calls for),
+         full-width, bold white text on the panel's solid black background for maximum contrast
+         for low-vision users, with enough top margin that TalkBack's focus highlight and finger
+         targets never crowd each other. -->
+    <style name="SightSyncControlButton">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">56dp</item>
+        <item name="android:layout_marginTop">8dp</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:textAllCaps">false</item>
+        <item name="android:textSize">16sp</item>
+    </style>
+</resources>

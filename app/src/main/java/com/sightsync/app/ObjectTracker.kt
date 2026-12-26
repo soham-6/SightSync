@@ -15,12 +15,16 @@ class ObjectTracker(
     private val iouMatchThreshold: Float = 0.3f,
     private val maxMissedCycles: Int = 5
 ) {
+    // `update()` runs on whichever camera pipeline's single background thread is active;
+    // `currentTracks()` is called from the UI thread by the "Describe surroundings" button.
+    // Both touch the same mutable list, so both synchronize on it rather than risk a
+    // ConcurrentModificationException from reading mid-mutation.
     private val tracks = mutableListOf<TrackedObject>()
     private var nextId = 1L
 
     /** Call once per inference cycle with this cycle's fused detections. Returns the full set of
      *  currently-tracked objects (including ones not seen this cycle but not yet aged out). */
-    fun update(detections: List<FusedDetection>): List<TrackedObject> {
+    fun update(detections: List<FusedDetection>): List<TrackedObject> = synchronized(tracks) {
         val matchedTrackIds = mutableSetOf<Long>()
 
         for (detection in detections) {
@@ -59,4 +63,8 @@ class ObjectTracker(
 
         return tracks.toList()
     }
+
+    /** A snapshot of whatever is currently tracked, without waiting for or requiring a new
+     *  detection cycle -- what the "Describe surroundings" on-demand feature reads from. */
+    fun currentTracks(): List<TrackedObject> = synchronized(tracks) { tracks.toList() }
 }

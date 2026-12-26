@@ -7,6 +7,10 @@
     <!-- Phase 9 stretch goal: sending the SOS text message after a detected fall. -->
     <uses-permission android:name="android.permission.SEND_SMS" />
 
+    <!-- Haptic feedback for urgent alerts and fall detection. A normal permission (no runtime
+         prompt needed). -->
+    <uses-permission android:name="android.permission.VIBRATE" />
+
     <application
         android:allowBackup="false"
         android:icon="@drawable/ic_launcher"
